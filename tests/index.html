@@ -19,6 +19,7 @@
   <script src="../js/arcflash.js"></script>
   <script src="../js/protection.js"></script>
   <script src="../js/thermal.js"></script>
+  <script src="../js/substation.js"></script>
   <script>
   (function () {
     var BC = window.BusbarCalc, out = document.getElementById('out'), results = [];
@@ -331,6 +332,45 @@
     check('Main busbar loss used by the board model [W] is positive', rb.busW, 1, 1e6);
     var rbc = BC.calculate(rb.inp);
     check('The busbar calculation runs on the board temperature', rbc.Tint, rb.Tint - 1e-9, rb.Tint + 1e-9);
+
+    // --- substation clearances (IEC 60071-1 Table A.1, Ka, KPLC primary substation values; expected numbers worked by hand)
+    var tbl = function (up) { return BC.IEC_A1.filter(function (r) { return r[0] === up; })[0][1]; };
+    check('Table A.1: 75 kV → 120 mm', tbl(75), 120, 120);
+    check('Table A.1: 95 kV → 160 mm', tbl(95), 160, 160);
+    check('Table A.1: 125 kV → 220 mm', tbl(125), 220, 220);
+    check('Table A.1: 170 kV → 320 mm', tbl(170), 320, 320);
+    check('Table A.1: 250 kV → 480 mm', tbl(250), 480, 480);
+    check('Ka at sea level = 1', BC.subAltFactor(0), 1, 1);
+    check('Ka at 1800 m = e^(1800/8150) = 1.2473', BC.subAltFactor(1800), 1.2468, 1.2478);
+    check('Ka at 2200 m = e^(2200/8150) = 1.3099', BC.subAltFactor(2200), 1.3094, 1.3104);
+    var s0 = BC.substation(base({ subLevel: '11', subUp: '95', altitude: 0, subKplc: 'off' }));
+    check('11 kV, 95 kV, sea level, IEC only → 160 mm', s0.N, 160, 160);
+    var s1 = BC.substation(base({ subLevel: '11', subUp: '95', altitude: 1800, subKplc: 'off' }));
+    check('11 kV at 1800 m: 95 × 1.247 = 118.5 kV → 125 kV level', s1.UpSel, 125, 125);
+    check('11 kV at 1800 m → 220 mm', s1.N, 220, 220);
+    var s2 = BC.substation(base({ subLevel: '33', subUp: '170', altitude: 1800, subKplc: 'off' }));
+    check('33 kV at 1800 m: 170 × 1.247 = 212 kV → 250 kV level', s2.UpSel, 250, 250);
+    check('33 kV at 1800 m → 480 mm', s2.N, 480, 480);
+    var sk = BC.substation(base({ subLevel: '11', altitude: 1800, subKplc: 'on', subDpe: 450, subDpp: 520, subDbus: 2600, subDh: 2900, subDcreep: 350 }));
+    var ck = function (s, id) { return s.checks.filter(function (c) { return c.id === id; })[0]; };
+    check('KPLC 11 kV phase to earth governs: 500 mm', ck(sk, 'pe').req, 500, 500);
+    truthy('450 mm phase to earth fails against 500 mm', ck(sk, 'pe').status === 'fail' && sk.status === 'fail');
+    check('KPLC 11 kV phase to phase governs: 450 mm (above the 220 mm IEC value)', ck(sk, 'pp').req, 450, 450);
+    truthy('520 mm phase to phase passes against 450 mm (margin +70)', ck(sk, 'pp').status === 'ok' && Math.abs(ck(sk, 'pp').margin - 70) < 1e-9);
+    check('KPLC 11 kV busbars phase to phase: 2500 mm', ck(sk, 'bus').req, 2500, 2500);
+    check('KPLC live part height: 2900 mm', ck(sk, 'h').req, 2900, 2900);
+    check('Creepage 25 mm/kV × 12 kV = 300 mm', ck(sk, 'creep').req, 300, 300);
+    truthy('Design 2900 mm height meets 2900 mm exactly', ck(sk, 'h').status === 'ok');
+    var sk33 = BC.substation(base({ subLevel: '33', subUp: '170', altitude: 1800, subKplc: 'on', subCoast: 'coast' }));
+    check('KPLC 33 kV busbars phase to phase: 2800 mm', ck(sk33, 'bus').req, 2800, 2800);
+    check('Creepage 31 mm/kV × 36 kV = 1116 mm', ck(sk33, 'creep').req, 1116, 1116);
+    truthy('Nothing entered → status open', sk33.status === 'open' && sk33.fails === 0);
+    truthy('KPLC phase-to-phase below phase-to-earth is flagged', sk33.warnings.some(function (w) { return /phase-to-phase distance/.test(w); }));
+    var sw = BC.substation(base({ subLevel: '33', subUp: '95', altitude: 1800, subKplc: 'on' }));
+    truthy('An Up that does not belong to the level falls back to the KPLC level (170 kV)', sw.Up === 170);
+    var sx = BC.substation(base({ subKplc: 'off', altitude: 1800, subX1Name: 'Gangway width', subX1Req: 800, subX1Des: 750 }));
+    truthy('A user-defined requirement is checked and fails when short', ck(sx, 'x1').status === 'fail' && ck(sx, 'x1').margin === -50);
+    truthy('Altitude outside 0 to 5000 m is refused', BC.substation(base({ altitude: 6000 })).errors.length === 1);
 
     // --- performance
     var t0 = performance.now();
